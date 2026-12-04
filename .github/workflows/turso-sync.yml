@@ -1,0 +1,71 @@
+name: Turso Database Sync
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "0 * * * *"
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Connect to Turso and ensure tables exist
+        env:
+          TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
+          TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}
+        run: |
+          node -e '
+            const baseUrl = process.env.TURSO_DATABASE_URL.replace(/^libsql:\/\//, "https://").replace(/\/$/, "");
+            const token = process.env.TURSO_AUTH_TOKEN;
+
+            async function query(sql, args = []) {
+              const res = await fetch(`${baseUrl}/v2/pipeline`, {
+                method: "POST",
+                headers: {
+                  "Authorization": `Bearer ${token}`,
+                  "Content-Type": "application/json"
+                },
+                body: JSON.stringify({
+                  requests: [
+                    { type: "execute", stmt: { sql, args } },
+                    { type: "close" }
+                  ]
+                })
+              });
+              const data = await res.json();
+              if (!res.ok || data.results?.[0]?.type === "error") {
+                throw new Error(data.results?.[0]?.error?.message || `HTTP ${res.status}`);
+              }
+              return data.results[0].response.result;
+            }
+
+            (async () => {
+              await query(`CREATE TABLE IF NOT EXISTS results (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                player_name TEXT NOT NULL,
+                pieces INTEGER NOT NULL,
+                time_ms INTEGER NOT NULL,
+                moves INTEGER NOT NULL,
+                mode TEXT NOT NULL,
+                room_code TEXT,
+                created_at TEXT NOT NULL
+              )`);
+              await query(`CREATE TABLE IF NOT EXISTS rooms (
+                code TEXT PRIMARY KEY,
+                pieces INTEGER NOT NULL,
+                image TEXT NOT NULL,
+                order_json TEXT NOT NULL,
+                host_name TEXT NOT NULL,
+                guest_name TEXT,
+                status TEXT NOT NULL DEFAULT "waiting",
+                started_at INTEGER,
+                host_progress INTEGER DEFAULT 0,
+                guest_progress INTEGER DEFAULT 0,
+                host_time INTEGER,
+                guest_time INTEGER,
+                created_at INTEGER NOT NULL
+              )`);
+              const res = await query(`SELECT COUNT(*) AS cnt FROM results`);
+              console.log("Connected to Turso successfully. Results count:", res.rows?.[0]?.[0]?.value ?? 0);
+            })();
+          '
